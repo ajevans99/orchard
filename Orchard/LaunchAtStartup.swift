@@ -20,6 +20,7 @@ enum OrchardLaunchAtStartup {
         _ isEnabled: Bool,
         service: SMAppService = .mainApp
     ) throws {
+        guard SampleWindows.current == nil else { return }
         if isEnabled {
             guard service.status != .enabled, service.status != .requiresApproval else { return }
             try service.register()

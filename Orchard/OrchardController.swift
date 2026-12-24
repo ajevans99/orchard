@@ -106,12 +106,15 @@ final class OrchardController: ObservableObject {
     private var activeTrackedWindow: TrackedWindow?
     private let outlineController = OutlineController()
     private var identityInspector: IdentityInspectorWindowController?
+    /// In tests, the windows shown in place of the ones open on this Mac.
+    private var sample: SampleWindows?
     private let logger = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "Orchard",
         category: "Accessibility"
     )
 
-    init() {
+    init(sample: SampleWindows? = .current) {
+        self.sample = sample
         outlineController.onRename = { [weak self] windowID, title in
             self?.rename(windowID, title: title)
         }
@@ -122,56 +125,18 @@ final class OrchardController: ObservableObject {
             self?.clear(windowID)
         }
 
-        if ProcessInfo.processInfo.arguments.contains("--ui-testing") {
-            isAccessibilityTrusted = true
-            windows = [
-                WindowRecord(
-                    id: "ui-active",
-                    appName: "GitHub Copilot",
-                    bundleIdentifier: "com.github.Copilot",
-                    nativeTitle: "GitHub Copilot",
-                    customTitle: "Hello, Orchard",
-                    color: .green
-                ),
-                WindowRecord(
-                    id: "ui-finder",
-                    appName: "Finder",
-                    bundleIdentifier: "com.apple.finder",
-                    nativeTitle: "Documents",
-                    customTitle: nil,
-                    color: nil
-                ),
-            ]
-            activeWindowID = "ui-active"
-            windowDiagnostics = Dictionary(uniqueKeysWithValues: windows.map { record in
-                (
-                    record.id,
-                    WindowIdentityDiagnostics(
-                        previous: nil, windowID: record.id,
-                        bundleIdentifier: record.bundleIdentifier, nativeTitle: record.nativeTitle,
-                        processIdentifier: ProcessInfo.processInfo.processIdentifier,
-                        document: nil, context: nil, contextError: nil, matchingContextCount: 0,
-                        hasSavedLabel: record.customTitle != nil, now: Date()
-                    )
-                )
-            })
+        if let sample {
+            labels = sample.labels
+            activeWindowID = sample.activeWindowID
+            refresh()
+            startDiscoveryTimer()
             return
         }
 
         isAccessibilityTrusted = AXIsProcessTrusted()
         loadLabels()
         refresh()
-
-        let discoveryTimer = Timer(
-            timeInterval: OrchardConstants.discoveryRefreshInterval,
-            repeats: true
-        ) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.refresh()
-            }
-        }
-        RunLoop.main.add(discoveryTimer, forMode: .common)
-        self.discoveryTimer = discoveryTimer
+        startDiscoveryTimer()
 
         let trackingTimer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -201,6 +166,19 @@ final class OrchardController: ObservableObject {
         }
     }
 
+    private func startDiscoveryTimer() {
+        let discoveryTimer = Timer(
+            timeInterval: OrchardConstants.discoveryRefreshInterval,
+            repeats: true
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.refresh()
+            }
+        }
+        RunLoop.main.add(discoveryTimer, forMode: .common)
+        self.discoveryTimer = discoveryTimer
+    }
+
     isolated deinit {
         stopDisplayLink()
         stopAccessibilityObserver()
@@ -212,6 +190,10 @@ final class OrchardController: ObservableObject {
     }
 
     func requestAccessibilityAccess() {
+        guard sample == nil else {
+            showSampleAfterGrantingAccess()
+            return
+        }
         OrchardTelemetry.track(.accessibilitySettingsOpened)
         let options = ["AXTrustedCheckOptionPrompt": true]
         AXIsProcessTrustedWithOptions(options as CFDictionary)
@@ -227,6 +209,10 @@ final class OrchardController: ObservableObject {
     }
 
     func refresh(manual: Bool = false) {
+        if let sample {
+            show(sample)
+            return
+        }
         let accessibilityTrusted = AXIsProcessTrusted()
         if accessibilityTrusted != isAccessibilityTrusted {
             OrchardTelemetry.track(
@@ -307,14 +293,58 @@ final class OrchardController: ObservableObject {
         refresh()
     }
 
-    func focus(_ windowID: String, source: OrchardFocusSource = .menuBar) {
+    /// Returns whether the window was focused. It may have closed or changed since the last refresh.
+    @discardableResult
+    func focus(_ windowID: String, source: OrchardFocusSource = .menuBar) -> Bool {
+        guard sample == nil else {
+            activeWindowID = windowID
+            return true
+        }
         do {
             try focusWindow(windowID, source: source)
+            return true
         } catch {
             logger.error(
                 "Unable to focus window \(windowID, privacy: .public): \(error.localizedDescription, privacy: .public)"
             )
+            return false
         }
+    }
+
+    /// Shows sample windows with the tags they have now.
+    private func show(_ sample: SampleWindows) {
+        isAccessibilityTrusted = sample != .denied
+        windows = sortedRecords(sample.windows.map { window in
+            WindowRecord(
+                id: window.id,
+                appName: window.appName,
+                bundleIdentifier: window.bundleIdentifier,
+                nativeTitle: window.nativeTitle,
+                customTitle: labels[window.id]?.title,
+                color: labels[window.id]?.color
+            )
+        })
+        guard windowDiagnostics.isEmpty else { return }
+        windowDiagnostics = Dictionary(uniqueKeysWithValues: windows.map { record in
+            (
+                record.id,
+                WindowIdentityDiagnostics(
+                    previous: nil, windowID: record.id,
+                    bundleIdentifier: record.bundleIdentifier, nativeTitle: record.nativeTitle,
+                    processIdentifier: ProcessInfo.processInfo.processIdentifier,
+                    document: nil, context: nil, contextError: nil, matchingContextCount: 0,
+                    hasSavedLabel: record.customTitle != nil, now: Date()
+                )
+            )
+        })
+    }
+
+    private func showSampleAfterGrantingAccess() {
+        let granted = SampleWindows.standard
+        sample = granted
+        labels = granted.labels
+        activeWindowID = granted.activeWindowID
+        refresh()
     }
 
     private func discoverWindows() -> [TrackedWindow] {
@@ -1046,6 +1076,7 @@ final class OrchardController: ObservableObject {
     }
 
     private func persistSnapshot(_ snapshot: WindowSnapshot? = nil) {
+        guard sample == nil else { return }
         do {
             try OrchardJSON.save(
                 snapshot ?? currentSnapshot(),
@@ -1087,6 +1118,7 @@ final class OrchardController: ObservableObject {
     }
 
     private func saveLabels() {
+        guard sample == nil else { return }
         do {
             try OrchardJSON.save(labels, to: OrchardPaths.current.labels)
         } catch {
