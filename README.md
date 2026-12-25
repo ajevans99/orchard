@@ -102,7 +102,8 @@ Releases are published from the
 [GitHub Releases](https://github.com/ajevans99/orchard/releases) page:
 
 1. Choose **Draft a new release**.
-2. Create a version tag such as `v1.0.0`, targeting `main`.
+2. Create a version tag such as `v1.2.0`, targeting `main`. It sets the version the
+   app reports.
 3. Write the release notes and mark test releases as prereleases.
 4. Publish the release.
 
@@ -114,7 +115,8 @@ release. The ZIP remains the Homebrew source artifact. Stable releases update
 Homebrew.
 
 To test the build without creating a GitHub release, open **Actions → Release → Run
-workflow**. Manual runs upload both artifacts to the workflow run instead.
+workflow**. Manual runs upload both artifacts to the workflow run instead, and the
+app reports the version in the Xcode project.
 Notarization is enabled by default and can be disabled for a faster build-only
 check.
 

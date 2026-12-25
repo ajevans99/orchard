@@ -46,15 +46,24 @@ jobs:
               exit 1
             fi
             VERSION="${RELEASE_TAG#v}"
+            # The app reports numbers only, so v1.2.0-rc.1 is 1.2.0. The build number tells them apart.
+            APP_VERSION="${VERSION%%[-+]*}"
+            if [[ ! "$APP_VERSION" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
+              echo "Release tags must start with a version such as v1.2.0." >&2
+              exit 1
+            fi
             ZIP_NAME="Orchard-$RELEASE_TAG-macOS.zip"
             DMG_NAME="Orchard-$RELEASE_TAG-macOS.dmg"
           else
             VERSION="manual-$GITHUB_RUN_NUMBER"
+            # Without a tag, the app keeps the project's version.
+            APP_VERSION=""
             ZIP_NAME="Orchard-$VERSION-macOS.zip"
             DMG_NAME="Orchard-$VERSION-macOS.dmg"
           fi
 
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
           echo "ZIP_NAME=$ZIP_NAME" >> "$GITHUB_ENV"
           echo "DMG_NAME=$DMG_NAME" >> "$GITHUB_ENV"
           echo "RELEASE_TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
@@ -120,6 +129,8 @@ jobs:
             CODE_SIGN_IDENTITY="$SIGNING_IDENTITY" \
             DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
             ENABLE_HARDENED_RUNTIME=YES \
+            ${APP_VERSION:+"MARKETING_VERSION=$APP_VERSION"} \
+            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
             build
 
           xcodebuild \
@@ -137,6 +148,14 @@ jobs:
           CLI_PATH="$DERIVED_DATA/Build/Products/Release/orchard"
           SKILL_BUNDLE_PATH="$APP_PATH/Contents/Resources/OrchardWindowTagSkill.bundle"
           test -f "$SKILL_BUNDLE_PATH/Contents/Resources/SKILL.md"
+          BUILT_VERSION="$(
+            plutil -extract CFBundleShortVersionString raw "$APP_PATH/Contents/Info.plist"
+          )"
+          echo "Orchard.app reports version $BUILT_VERSION ($GITHUB_RUN_NUMBER)."
+          if [[ -n "$APP_VERSION" && "$BUILT_VERSION" != "$APP_VERSION" ]]; then
+            echo "Expected version $APP_VERSION." >&2
+            exit 1
+          fi
           codesign \
             --force \
             --deep \
