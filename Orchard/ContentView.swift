@@ -232,17 +232,17 @@ struct ContentView: View {
     }
 
     private var noWindows: some View {
-        ContentUnavailableView(
-            "No Open Windows",
-            systemImage: "macwindow",
-            description: Text("Windows you open appear here.")
-        )
+        ContentUnavailableView {
+            unavailableLabel("No Open Windows", systemImage: "macwindow")
+        } description: {
+            Text("Windows you open appear here.")
+        }
         .frame(height: 190)
     }
 
     private var accessibilityRequest: some View {
         ContentUnavailableView {
-            Label("Allow Accessibility Access", systemImage: "accessibility")
+            unavailableLabel("Allow Accessibility Access", systemImage: "accessibility")
         } description: {
             Text("Orchard uses Accessibility to find, outline, and focus your windows.\nIt never captures their contents.")
         } actions: {
@@ -250,6 +250,16 @@ struct ContentView: View {
                 .buttonStyle(.borderedProminent)
         }
         .frame(height: 280)
+    }
+
+    /// The system's own title is too large for the menu before macOS 27.
+    private func unavailableLabel(_ title: LocalizedStringKey, systemImage: String) -> some View {
+        Label {
+            Text(title)
+                .font(.title3.bold())
+        } icon: {
+            Image(systemName: systemImage)
+        }
     }
 
     // MARK: Highlight
