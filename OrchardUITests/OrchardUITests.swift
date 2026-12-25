@@ -118,6 +118,35 @@ final class OrchardUITests: XCTestCase {
         XCTAssertEqual(activeRow.label, "Second, green tag, GitHub Copilot, active window")
     }
 
+    /// The other tests show the menu in a window. This one opens it from the menu bar, where the
+    /// system decides what has the keyboard and how the menu closes.
+    @MainActor
+    func testMenuBarMenuClosesAfterChoosingAWindow() throws {
+        let app = launchApp()
+        let testWindow = app.windows["Orchard UI Tests"]
+        XCTAssertTrue(testWindow.waitForExistence(timeout: 5))
+        testWindow.buttons[XCUIIdentifierCloseWindow].click()
+        XCTAssertTrue(waitForDisappearance(of: testWindow))
+
+        let menuBarItem = app.statusItems.firstMatch
+        let search = app.textFields["window-search"]
+        menuBarItem.click()
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        // Typing fails unless the field already has the keyboard.
+        search.typeText("documents\r")
+        XCTAssertTrue(waitForDisappearance(of: search))
+
+        menuBarItem.click()
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        XCTAssertEqual(search.value as? String, "")
+        XCTAssertEqual(
+            app.buttons["window-row-ui-finder"].label,
+            "Documents, Finder, active window"
+        )
+        search.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(waitForDisappearance(of: search))
+    }
+
     @MainActor
     func testAccessibilityAccessComesBeforeWindows() throws {
         let menu = launchApp(windows: "denied").windows["Orchard UI Tests"]
