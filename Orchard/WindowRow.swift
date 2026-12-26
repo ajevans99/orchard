@@ -1,6 +1,5 @@
 import AppKit
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// A window in the menu: its app's icon, then its tag, or its own title if it has none. Clicking
 /// anywhere on it focuses the window.
@@ -194,31 +193,6 @@ private struct TagColorPicker: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Tag Color")
-    }
-}
-
-/// An app's icon. Looking one up reads the app's bundle, so each is kept.
-private struct AppIcon: View {
-    let bundleIdentifier: String
-
-    var body: some View {
-        Image(nsImage: Self.icon(for: bundleIdentifier))
-            .resizable()
-            .accessibilityHidden(true)
-    }
-
-    private static var icons: [String: NSImage] = [:]
-
-    private static func icon(for bundleIdentifier: String) -> NSImage {
-        if let icon = icons[bundleIdentifier] { return icon }
-        let workspace = NSWorkspace.shared
-        let icon = NSRunningApplication
-            .runningApplications(withBundleIdentifier: bundleIdentifier).first?.icon
-            ?? workspace.urlForApplication(withBundleIdentifier: bundleIdentifier)
-            .map { workspace.icon(forFile: $0.path) }
-            ?? workspace.icon(for: .applicationBundle)
-        icons[bundleIdentifier] = icon
-        return icon
     }
 }
 
