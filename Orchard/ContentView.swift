@@ -1,179 +1,473 @@
+import Accessibility
 import AppKit
 import SwiftUI
 
+/// The menu: a search field, then the open windows and their tags.
 struct ContentView: View {
     @ObservedObject var controller: OrchardController
-    @AppStorage(OrchardLaunchAtStartup.preferenceKey) private var launchOnStartup = true
-    @State private var searchText = ""
-    @State private var launchOnStartupError: String?
+    @AppStorage(OrchardLaunchAtStartup.preferenceKey) private var opensAtLogin = true
+    @State private var query = ""
+    @State private var highlightedID: WindowRecord.ID?
+    @State private var edit: TagEdit?
+    @State private var editCount = 0
+    @State private var draftTitle = ""
+    @State private var loginItemError: String?
+    @State private var pointer = PointerTracker()
+    /// The highlight slides from row to row.
+    @Namespace private var highlight
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dismiss) private var dismiss
 
-    private var filteredWindows: [WindowRecord] {
-        var matchingWindows = controller.windows
-        if !searchText.isEmpty {
-            matchingWindows = matchingWindows.filter {
-                $0.appName.localizedCaseInsensitiveContains(searchText)
-                    || $0.displayTitle.localizedCaseInsensitiveContains(searchText)
-                    || $0.nativeTitle.localizedCaseInsensitiveContains(searchText)
-            }
-        }
-
-        if let activeWindowID = controller.activeWindowID,
-           let activeIndex = matchingWindows.firstIndex(where: { $0.id == activeWindowID }) {
-            let activeWindow = matchingWindows.remove(at: activeIndex)
-            matchingWindows.insert(activeWindow, at: 0)
-        }
-        return matchingWindows
+    /// A tag being edited. Its number tells it from the edit before, whose editor may still be fading
+    /// out and reporting that it lost the keyboard.
+    private struct TagEdit: Equatable {
+        let windowID: WindowRecord.ID
+        let number: Int
     }
 
-    private var windowListHeight: CGFloat {
-        min(max(CGFloat(filteredWindows.count) * 62, 100), 430)
+    private var list: WindowList {
+        WindowList(controller.windows, activeWindowID: controller.activeWindowID, query: query)
+    }
+
+    private var showsWindows: Bool {
+        controller.isAccessibilityTrusted && !controller.windows.isEmpty
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            Divider()
-
-            if !controller.isAccessibilityTrusted {
-                permissionView
-            } else if controller.windows.isEmpty {
-                ContentUnavailableView(
-                    "No Windows Found",
-                    systemImage: "macwindow",
-                    description: Text("Open an app window, then refresh Orchard.")
-                )
-                .frame(maxWidth: .infinity, minHeight: 220)
-            } else {
-                TextField("Find a window", text: $searchText)
-                    .textFieldStyle(.roundedBorder)
-                    .accessibilityIdentifier("window-search")
-                    .padding(12)
-
-                ScrollView {
-                    LazyVStack(spacing: 8) {
-                        ForEach(filteredWindows) { window in
-                            WindowRow(window: window, controller: controller)
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 12)
+        // Around the whole menu, so that the search field can scroll the list.
+        ScrollViewReader { proxy in
+            VStack(spacing: 0) {
+                header(scrolling: proxy)
+                Divider()
+                if !controller.isAccessibilityTrusted {
+                    accessibilityRequest
+                } else if controller.windows.isEmpty {
+                    noWindows
+                } else {
+                    windowList
                 }
-                .frame(height: windowListHeight)
+                if let loginItemError {
+                    Divider()
+                    Label(loginItemError, systemImage: "exclamationmark.triangle")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
+                }
             }
-
-            Divider()
-            launchOptions
-            Divider()
-            footer
+            .onChange(of: query) { queryChanged(scrolling: proxy) }
+            .onChange(of: controller.windows) { windowsChanged() }
         }
-        .frame(width: 420)
+        .frame(width: 360)
+        .onContinuousHover(coordinateSpace: .global) { phase in
+            if case .active(let location) = phase { pointer.location = location }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("orchard-menu")
-        .onAppear {
-            OrchardTelemetry.track(
-                .menuPresented(
-                    windowCount: controller.windows.count,
-                    labeledWindowCount: controller.windows.filter {
-                        $0.customTitle != nil || $0.color != nil
-                    }.count,
-                    accessibilityTrusted: controller.isAccessibilityTrusted
-                )
-            )
-        }
+        .onAppear { menuOpened() }
+        .onDisappear { menuClosed() }
     }
 
-    private var launchOptions: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Toggle("Launch on startup", isOn: $launchOnStartup)
-                .onChange(of: launchOnStartup) {
-                    launchOnStartupChanged()
-                }
+    // MARK: Header
 
-            if let launchOnStartupError {
-                Text(launchOnStartupError)
-                    .font(.caption)
-                    .foregroundStyle(.red)
+    private func header(scrolling proxy: ScrollViewProxy) -> some View {
+        HStack(spacing: 8) {
+            if showsWindows {
+                Image(systemName: "magnifyingglass")
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+                MenuTextField(
+                    purpose: .search,
+                    text: $query,
+                    hasKeyboard: edit == nil,
+                    onMove: { moveHighlight(by: $0, scrolling: proxy) },
+                    onSubmit: { returnPressed() },
+                    onCancel: { escapePressed() }
+                )
+            } else {
+                Text("Orchard")
+                    .font(.headline)
+                Spacer()
             }
+            moreMenu
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 14)
         .padding(.vertical, 10)
     }
 
-    private func launchOnStartupChanged() {
-        do {
-            try OrchardLaunchAtStartup.setEnabled(launchOnStartup)
-            launchOnStartupError = nil
-        } catch {
-            launchOnStartupError = "Could not update startup setting: \(error.localizedDescription)"
+    private var moreMenu: some View {
+        Menu {
+            refreshButton
+            inspectButton
+            Divider()
+            Toggle("Open at Login", isOn: $opensAtLogin)
+            Divider()
+            quitButton
+        } label: {
+            Label("More", systemImage: "ellipsis.circle")
+                .labelStyle(.iconOnly)
+                .font(.title3)
         }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("More")
+        .accessibilityIdentifier("more")
+        .background {
+            // The menu's items, and their shortcuts, exist only while it's open.
+            Group {
+                refreshButton
+                inspectButton
+                quitButton
+            }
+            .hidden()
+        }
+        .onChange(of: opensAtLogin) { opensAtLoginChanged() }
     }
 
-    private var header: some View {
-        HStack {
-            Text("Orchard")
-                .font(.title3.weight(.semibold))
-            Spacer()
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+    private var refreshButton: some View {
+        Button("Refresh") { controller.refresh(manual: true) }
+            .keyboardShortcut("r")
     }
 
-    private var permissionView: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "accessibility")
-                .font(.system(size: 34))
-                .foregroundStyle(.green)
-            Text("Accessibility Access Required")
-                .font(.headline)
-            Text("Orchard uses macOS Accessibility to find, outline, and focus windows. It never captures their contents.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-            Button("Open Accessibility Settings") {
-                controller.requestAccessibilityAccess()
-            }
-            .buttonStyle(.borderedProminent)
-        }
-        .padding(24)
-        .frame(maxWidth: .infinity, minHeight: 250)
-    }
-
-    private var footer: some View {
-        HStack {
-            Button {
-                controller.refresh(manual: true)
-            } label: {
-                Label("Refresh", systemImage: "arrow.clockwise")
-            }
-            .buttonStyle(.plain)
-
-            Spacer()
-
-            Button {
-                controller.showIdentityInspector()
-            } label: {
-                Label("Inspect", systemImage: "info.circle")
-            }
-            .buttonStyle(.plain)
-            .help("See why Orchard attached or detached a tag")
+    private var inspectButton: some View {
+        Button("Inspect Window Identity") { controller.showIdentityInspector() }
+            .keyboardShortcut("i")
             .accessibilityIdentifier("inspect-window-identity")
+    }
 
-            Spacer()
+    private var quitButton: some View {
+        Button("Quit Orchard") { quitButtonTapped() }
+            .keyboardShortcut("q")
+    }
 
-            Text("\(controller.windows.count) windows")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+    // MARK: Windows
 
-            Spacer()
+    /// Leaves room on a small screen for the menu bar, the search field, and the Dock.
+    private static var maximumListHeight: CGFloat {
+        min(560, (NSScreen.main?.visibleFrame.height ?? 900) - 120)
+    }
 
-            Button("Quit") {
-                OrchardTelemetry.track(.appQuit)
-                OrchardTelemetry.flush()
-                NSApplication.shared.terminate(nil)
+    private var windowList: some View {
+        let list = self.list
+        let highlightedID = highlightedWindow(in: list)?.id
+        let shortcutID = highlightedID ?? controller.activeWindowID
+        return ScrollView {
+            VStack(spacing: 0) {
+                ForEach(list.items) { item in
+                    switch item {
+                    case .header(let section, let count):
+                        SectionHeader(
+                            section: section,
+                            count: count,
+                            isOnlySection: count == list.windows.count
+                        )
+                    case .window(let window):
+                        row(
+                            for: window,
+                            isHighlighted: window.id == highlightedID,
+                            isResult: list.isSearch,
+                            hasEditShortcut: window.id == shortcutID
+                        )
+                    }
+                }
+                if list.windows.isEmpty {
+                    Text("No windows match “\(query)”")
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
+                }
             }
-            .buttonStyle(.plain)
+            .padding(6)
+            // Tagging a window, or a window opening or closing, moves rows. A search doesn't.
+            .animation(reduceMotion ? nil : .snappy(duration: 0.25), value: controller.windows)
+            .id(Self.listID)
         }
-        .padding(12)
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(maxHeight: Self.maximumListHeight)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private static let listID = "list"
+
+    @ViewBuilder
+    private func row(
+        for window: WindowRecord,
+        isHighlighted: Bool,
+        isResult: Bool,
+        hasEditShortcut: Bool
+    ) -> some View {
+        if let edit, edit.windowID == window.id {
+            TagEditor(
+                window: window,
+                title: $draftTitle,
+                color: $controller[colorOf: window.id],
+                save: { if edit == self.edit { saveTag() } },
+                cancel: { endEditing() },
+                remove: { removeTag(from: window) }
+            )
+            .id(edit.number)
+            .transition(.opacity)
+        } else {
+            WindowRow(
+                window: window,
+                isActive: window.id == controller.activeWindowID,
+                isHighlighted: isHighlighted,
+                isResult: isResult,
+                hasEditShortcut: hasEditShortcut,
+                query: query,
+                highlight: highlight,
+                color: $controller[colorOf: window.id],
+                focusWindow: { focus(window) },
+                editTag: { editTag(of: window.id) },
+                removeTag: { removeTag(from: window) }
+            )
+            .onContinuousHover(coordinateSpace: .global) { pointerMoved($0, over: window) }
+            .transition(.opacity)
+        }
+    }
+
+    private var noWindows: some View {
+        ContentUnavailableView {
+            unavailableLabel("No Open Windows", systemImage: "macwindow")
+        } description: {
+            Text("Windows you open appear here.")
+        }
+        .frame(height: 190)
+    }
+
+    private var accessibilityRequest: some View {
+        ContentUnavailableView {
+            unavailableLabel("Allow Accessibility Access", systemImage: "accessibility")
+        } description: {
+            Text("Orchard uses Accessibility to find, outline, and focus your windows.\nIt never captures their contents.")
+        } actions: {
+            Button("Open Accessibility Settings") { controller.requestAccessibilityAccess() }
+                .buttonStyle(.borderedProminent)
+        }
+        .frame(height: 280)
+    }
+
+    /// The system's own title is too large for the menu before macOS 27.
+    private func unavailableLabel(_ title: LocalizedStringKey, systemImage: String) -> some View {
+        Label {
+            Text(title)
+                .font(.title3.bold())
+        } icon: {
+            Image(systemName: systemImage)
+        }
+    }
+
+    // MARK: Highlight
+
+    /// In a search, Return focuses the best match without an arrow key. Before one, nothing is
+    /// highlighted until the pointer or an arrow key picks a row.
+    private func highlightedWindow(in list: WindowList) -> WindowRecord? {
+        list.windows.first { $0.id == highlightedID } ?? (list.isSearch ? list.windows.first : nil)
+    }
+
+    private func moveHighlight(by offset: Int, scrolling proxy: ScrollViewProxy) {
+        let list = self.list
+        guard !list.windows.isEmpty else { return }
+        let index: Int
+        if let current = list.windows.firstIndex(where: { $0.id == highlightedWindow(in: list)?.id }) {
+            index = min(max(current + offset, 0), list.windows.count - 1)
+        } else {
+            index = offset > 0 ? 0 : list.windows.count - 1
+        }
+        let window = list.windows[index]
+        pointer.rest()
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.18)) {
+            highlightedID = window.id
+        }
+        // Not in `onChange`, which skips changes when several key presses arrive in one frame. Going
+        // up, a section's first row brings its header along.
+        let header = offset < 0 ? list.header(above: window.id) : nil
+        proxy.scrollTo(header ?? .window(window.id))
+        // The keyboard stays in the search field, so VoiceOver doesn't follow the highlight.
+        AccessibilityNotification.Announcement(
+            window.spokenDescription(isActive: window.id == controller.activeWindowID)
+        )
+        .post()
+    }
+
+    private func queryChanged(scrolling proxy: ScrollViewProxy) {
+        pointer.rest()
+        highlightedID = nil
+        proxy.scrollTo(Self.listID, anchor: .top)
+    }
+
+    private func pointerMoved(_ phase: HoverPhase, over window: WindowRecord) {
+        switch phase {
+        case .active(let location):
+            if pointer.moved(to: location) { highlightedID = window.id }
+        case .ended:
+            if pointer.hasHighlight, highlightedID == window.id { highlightedID = nil }
+        }
+    }
+
+    // MARK: Actions
+
+    private func menuOpened() {
+        OrchardTelemetry.track(
+            .menuPresented(
+                windowCount: controller.windows.count,
+                labeledWindowCount: controller.windows.filter(\.isTagged).count,
+                accessibilityTrusted: controller.isAccessibilityTrusted
+            )
+        )
+    }
+
+    private func menuClosed() {
+        saveTag()
+        query = ""
+        highlightedID = nil
+        loginItemError = nil
+    }
+
+    private func returnPressed() {
+        guard let window = highlightedWindow(in: list) else { return }
+        focus(window)
+    }
+
+    private func escapePressed() {
+        if query.isEmpty {
+            dismiss()
+        } else {
+            query = ""
+        }
+    }
+
+    private func focus(_ window: WindowRecord) {
+        saveTag()
+        if controller.focus(window.id) {
+            dismiss()
+        } else {
+            NSSound.beep()
+            controller.refresh()
+        }
+    }
+
+    private func editTag(of windowID: WindowRecord.ID) {
+        saveTag()
+        // The row may have been drawn before a tag was saved, so it could have the title from then.
+        guard let window = controller.windows.first(where: { $0.id == windowID }) else { return }
+        draftTitle = window.customTitle ?? ""
+        editCount += 1
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
+            edit = TagEdit(windowID: window.id, number: editCount)
+        }
+    }
+
+    private func saveTag() {
+        guard let edit else { return }
+        endEditing()
+        let title = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let window = controller.windows.first(where: { $0.id == edit.windowID }),
+              title != window.customTitle ?? "" else { return }
+        controller.rename(window.id, title: title)
+    }
+
+    /// A window can close while its tag is being edited.
+    private func windowsChanged() {
+        guard let edit, !controller.windows.contains(where: { $0.id == edit.windowID }) else { return }
+        endEditing()
+    }
+
+    private func endEditing() {
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) {
+            edit = nil
+        }
+    }
+
+    private func removeTag(from window: WindowRecord) {
+        if edit?.windowID == window.id { endEditing() }
+        controller.clear(window.id)
+    }
+
+    private func opensAtLoginChanged() {
+        do {
+            try OrchardLaunchAtStartup.setEnabled(opensAtLogin)
+            loginItemError = nil
+        } catch {
+            loginItemError = "Orchard couldn’t change Open at Login. \(error.localizedDescription)"
+        }
+    }
+
+    private func quitButtonTapped() {
+        OrchardTelemetry.track(.appQuit)
+        OrchardTelemetry.flush()
+        NSApplication.shared.terminate(nil)
+    }
+}
+
+private struct SectionHeader: View {
+    let section: WindowList.Section
+    let count: Int
+    let isOnlySection: Bool
+
+    private var title: LocalizedStringKey {
+        switch section {
+        case .active: "Active Window"
+        case .tagged: "Tagged"
+        case .other: isOnlySection ? "Windows" : "Other Windows"
+        }
+    }
+
+    var body: some View {
+        HStack {
+            Text(title)
+                .accessibilityAddTraits(.isHeader)
+            Spacer()
+            if section != .active {
+                Text(count, format: .number)
+                    .monospacedDigit()
+                    .foregroundStyle(.tertiary)
+                    .accessibilityLabel(count == 1 ? "1 window" : "\(count) windows")
+            }
+        }
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, RowMetrics.padding)
+        .padding(.top, 8)
+        .padding(.bottom, 4)
+    }
+}
+
+/// Tells the pointer moving over rows from rows moving under a still pointer, as they do in a search
+/// or when an arrow key scrolls the list. Only the pointer moving takes the highlight from the keyboard.
+private final class PointerTracker {
+    var location: CGPoint?
+    private var restingPlace: CGPoint?
+    private(set) var hasHighlight = false
+
+    func moved(to location: CGPoint) -> Bool {
+        self.location = location
+        guard location != restingPlace else { return false }
+        restingPlace = nil
+        hasHighlight = true
+        return true
+    }
+
+    /// Leaves the highlight to the keyboard until the pointer moves.
+    func rest() {
+        restingPlace = location
+        hasHighlight = false
+    }
+}
+
+private extension OrchardController {
+    /// For the color pickers. A tag's color can change but not be removed on its own.
+    subscript(colorOf windowID: WindowRecord.ID) -> OrchardColor? {
+        get { windows.first { $0.id == windowID }?.color }
+        set {
+            guard let newValue else { return }
+            setColor(windowID, color: newValue)
+        }
     }
 }
 
@@ -295,131 +589,5 @@ private struct WindowIdentityInspector: View {
         }
         .padding(16)
         .frame(minWidth: 440, minHeight: 360)
-    }
-}
-
-private struct WindowRow: View {
-    let window: WindowRecord
-    @ObservedObject var controller: OrchardController
-    @State private var draftTitle: String
-    @FocusState private var isTitleFocused: Bool
-
-    private var isActive: Bool {
-        controller.activeWindowID == window.id
-    }
-
-    private var accentColor: Color {
-        window.color?.swiftUIColor ?? .accentColor
-    }
-
-    init(window: WindowRecord, controller: OrchardController) {
-        self.window = window
-        self.controller = controller
-        _draftTitle = State(initialValue: window.customTitle ?? "")
-    }
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Button {
-                controller.focus(window.id)
-            } label: {
-                Image(systemName: "scope")
-                    .font(.title3)
-                    .frame(width: 26, height: 26)
-            }
-            .buttonStyle(.borderless)
-            .help("Focus this window")
-
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Image(systemName: "tag.fill")
-                        .font(.caption)
-                        .foregroundStyle(window.color?.swiftUIColor ?? .secondary)
-                    TextField("Add a title tag", text: $draftTitle)
-                        .textFieldStyle(.plain)
-                        .font(.headline)
-                        .focused($isTitleFocused)
-                    if isActive {
-                        Text("ACTIVE")
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(accentColor)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(accentColor.opacity(0.14), in: Capsule())
-                            .accessibilityIdentifier("active-window-badge")
-                    }
-                }
-                    .onSubmit {
-                        saveTitle()
-                    }
-                Text("\(window.appName) · \(window.nativeTitle)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-
-            Spacer(minLength: 4)
-
-            Menu {
-                ForEach(OrchardColor.allCases) { color in
-                    Button {
-                        controller.setColor(window.id, color: color)
-                    } label: {
-                        Label(color.displayName, systemImage: "circle.fill")
-                    }
-                }
-            } label: {
-                Circle()
-                    .fill((window.color ?? .green).swiftUIColor)
-                    .frame(width: 14, height: 14)
-            }
-            .menuStyle(.borderlessButton)
-            .help("Outline color")
-
-            if window.customTitle != nil || window.color != nil {
-                Button {
-                    draftTitle = ""
-                    controller.clear(window.id)
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.borderless)
-                .help("Clear label")
-            }
-        }
-        .padding(10)
-        .background(
-            isActive ? accentColor.opacity(0.14) : Color.primary.opacity(0.055),
-            in: RoundedRectangle(cornerRadius: 10)
-        )
-        .overlay {
-            if isActive {
-                RoundedRectangle(cornerRadius: 10)
-                    .stroke(accentColor.opacity(0.7), lineWidth: 1.5)
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("window-row-\(window.id)")
-        .onChange(of: window.customTitle) { _, title in
-            draftTitle = title ?? ""
-        }
-        .onChange(of: isTitleFocused) { _, isFocused in
-            if !isFocused {
-                saveTitle()
-            }
-        }
-    }
-
-    private func saveTitle() {
-        let savedTitle = window.customTitle ?? ""
-        guard draftTitle != savedTitle else { return }
-        controller.rename(window.id, title: draftTitle)
-    }
-}
-
-private extension OrchardColor {
-    var swiftUIColor: Color {
-        Color(nsColor: nsColor)
     }
 }

@@ -49,8 +49,11 @@ private final class OrchardAppDelegate: NSObject, NSApplicationDelegate {
     private var testWindow: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if ProcessInfo.processInfo.arguments.contains("--ui-testing") {
-            showTestWindow()
+        guard SampleWindows.current == nil else {
+            // The app that hosts the unit tests has samples too, but needs no window.
+            if ProcessInfo.processInfo.arguments.contains("--ui-testing") {
+                showTestWindow()
+            }
             return
         }
 
@@ -68,14 +71,16 @@ private final class OrchardAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func showTestWindow() {
+        // A hosting controller keeps the window as tall as the menu, like the real one.
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 420, height: 600),
-            styleMask: [.titled, .closable],
-            backing: .buffered,
-            defer: false
+            contentViewController: NSHostingController(
+                rootView: ContentView(controller: OrchardController())
+            )
         )
+        window.styleMask = [.titled, .closable]
+        // Choosing a window in the menu closes this one, and `testWindow` still refers to it.
+        window.isReleasedWhenClosed = false
         window.title = "Orchard UI Tests"
-        window.contentView = NSHostingView(rootView: ContentView(controller: OrchardController()))
         window.center()
         window.makeKeyAndOrderFront(nil)
         testWindow = window

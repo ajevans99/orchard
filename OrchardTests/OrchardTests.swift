@@ -78,6 +78,80 @@ struct OrchardTests {
         #expect(record.displayTitle == "CLI work")
     }
 
+    @Test func windowListPutsActiveFirstThenTagsByTitleThenTheRestByApp() {
+        let list = WindowList(
+            [
+                Self.makeWindow("organizer", app: "Xcode", title: "Organizer"),
+                Self.makeWindow("zebra", app: "Finder", title: "Downloads", tag: "Zebra"),
+                Self.makeWindow("active", app: "Safari", title: "Apple", tag: "Aardvark"),
+                Self.makeWindow("documents", app: "Finder", title: "Documents"),
+                Self.makeWindow("apple", app: "Xcode", title: "Orchard", tag: "apple"),
+                Self.makeWindow("colored", app: "Notes", title: "Middle", color: .blue),
+            ],
+            activeWindowID: "active"
+        )
+
+        #expect(
+            list.items.map(\.id) == [
+                .header(.active), .window("active"),
+                .header(.tagged), .window("apple"), .window("colored"), .window("zebra"),
+                .header(.other), .window("documents"), .window("organizer"),
+            ]
+        )
+        #expect(list.header(above: "apple") == .header(.tagged))
+        #expect(list.header(above: "colored") == nil)
+    }
+
+    @Test func windowsWithTheSameTitleKeepTheirPlaces() {
+        let windows = ["c", "a", "b"].map {
+            Self.makeWindow($0, app: "GitHub Copilot", title: "GitHub Copilot")
+        }
+        for order in [windows, windows.reversed()] {
+            #expect(WindowList(order, activeWindowID: nil).windows.map(\.id) == ["a", "b", "c"])
+        }
+    }
+
+    @Test func searchRanksWordStartsFirstAndTheActiveWindowLast() {
+        let list = WindowList(
+            [
+                Self.makeWindow("middle", app: "Xcode", title: "Tests", tag: "Refine tests"),
+                Self.makeWindow("app", app: "Finder", title: "Documents"),
+                Self.makeWindow("title", app: "Notes", title: "Final draft"),
+                Self.makeWindow("active", app: "Notes", title: "Finish", tag: "Finish"),
+                Self.makeWindow("none", app: "Music", title: "Music"),
+            ],
+            activeWindowID: "active",
+            query: "fin"
+        )
+        #expect(list.windows.map(\.id) == ["title", "app", "middle", "active"])
+        #expect(list.items.map(\.id) == list.windows.map { .window($0.id) })
+    }
+
+    @Test func searchMatchesEveryWordInTheTagTitleOrApp() {
+        let windows = [
+            Self.makeWindow("signing", app: "Xcode", title: "release.yml", tag: "Fix signing"),
+            Self.makeWindow("cafe", app: "Safari", title: "Café menu"),
+        ]
+        func matches(_ query: String) -> [String] {
+            WindowList(windows, activeWindowID: nil, query: query).windows.map(\.id)
+        }
+        #expect(matches("signing xcode") == ["signing"])
+        #expect(matches("RELEASE fix") == ["signing"])
+        #expect(matches("cafe") == ["cafe"])
+        #expect(matches("signing safari").isEmpty)
+        #expect(matches("  ") == ["signing", "cafe"])
+    }
+
+    @Test func windowDetailLeavesOutWhatTheTitleShows() {
+        #expect(Self.makeWindow("1", app: "Notes", title: "Notes").detail == nil)
+        #expect(Self.makeWindow("2", app: "Finder", title: "Downloads").detail == "Finder")
+        #expect(Self.makeWindow("3", app: "Notes", title: "Notes", tag: "Plans").detail == "Notes")
+        #expect(
+            Self.makeWindow("4", app: "Xcode", title: "Orchard", tag: "Menu").detail
+                == "Xcode · Orchard"
+        )
+    }
+
     @Test func windowContextsFollowWorktreesRatherThanOpenFiles() throws {
         let root = try Self.temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1475,6 +1549,23 @@ struct OrchardTests {
             nativeTitle: "Orchard",
             customTitle: customTitle,
             color: .green
+        )
+    }
+
+    private static func makeWindow(
+        _ id: String,
+        app: String,
+        title: String,
+        tag: String? = nil,
+        color: OrchardColor? = nil
+    ) -> WindowRecord {
+        WindowRecord(
+            id: id,
+            appName: app,
+            bundleIdentifier: "com.example.\(app)",
+            nativeTitle: title,
+            customTitle: tag,
+            color: color
         )
     }
 

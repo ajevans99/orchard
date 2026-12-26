@@ -11,6 +11,22 @@ focusing windows across applications.
 - Focus labeled windows from the menu bar or CLI.
 - Persist labels in `~/Library/Application Support/Orchard/`.
 
+## The menu
+
+Open Orchard from the menu bar and type to find a window by its tag, title, or
+app. Choose a window with the Up Arrow and Down Arrow keys and press Return to
+focus it, or click it. Press Esc to clear the search, and again to close the
+menu.
+
+To name a window or change its color, point at it and click the tag button, or
+choose it with the arrow keys and press Command-E. You can also Control-click a
+window to change or remove its tag.
+
+The More button (…) has Refresh, Inspect Window Identity, Open at Login, and
+Quit.
+
+## Window identity
+
 Window identity is capability-based, with no app-specific allowlist. Orchard
 uses each window's public Accessibility document information when available.
 For local documents in Git, it identifies the canonical worktree and its
@@ -62,6 +78,11 @@ Open `Orchard.xcodeproj`, select the **Orchard** scheme and run it on **My Mac**
 On first launch, use Orchard's menu to open System Settings and grant
 Accessibility access.
 
+Tests show sample windows and work in memory. They don't read or change your saved
+tags, the window list the CLI reads, or your login items. To try the menu the same
+way, launch Orchard with `--ui-testing`. Set `ORCHARD_SAMPLE_WINDOWS` to `many`,
+`empty`, or `denied` to see other states.
+
 The `OrchardCLI` target builds an executable named `orchard`. Its `skill
 install` command reads the versioned skill resource from the sibling app build.
 To make both available after building:
@@ -81,7 +102,8 @@ Releases are published from the
 [GitHub Releases](https://github.com/ajevans99/orchard/releases) page:
 
 1. Choose **Draft a new release**.
-2. Create a version tag such as `v1.0.0`, targeting `main`.
+2. Create a version tag such as `v1.2.0`, targeting `main`. It sets the version the
+   app reports.
 3. Write the release notes and mark test releases as prereleases.
 4. Publish the release.
 
@@ -93,7 +115,8 @@ release. The ZIP remains the Homebrew source artifact. Stable releases update
 Homebrew.
 
 To test the build without creating a GitHub release, open **Actions → Release → Run
-workflow**. Manual runs upload both artifacts to the workflow run instead.
+workflow**. Manual runs upload both artifacts to the workflow run instead, and the
+app reports the version in the Xcode project.
 Notarization is enabled by default and can be disabled for a faster build-only
 check.
 
@@ -134,7 +157,8 @@ serialized command queue, and the app is the sole writer of labels.
 
 ## Inspecting window identity
 
-Choose **Inspect** in Orchard's menu to open the **Window Identity** inspector.
+Choose **Inspect Window Identity** from the More button (…) in Orchard's menu to
+open the **Window Identity** inspector.
 It follows the active window by default, so you can leave it open while changing
 files, branches, or worktrees in another app. You can also pin a specific window
 from its picker. If that identity disappears, the inspector reports it rather

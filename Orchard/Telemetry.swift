@@ -95,7 +95,7 @@ enum OrchardTelemetry {
 
         let config = TelemetryDeck.Config(appID: appID)
         config.defaultSignalPrefix = "Orchard."
-        config.analyticsDisabled = ProcessInfo.processInfo.arguments.contains("--ui-testing")
+        config.analyticsDisabled = SampleWindows.current != nil
         TelemetryDeck.initialize(config: config)
         isConfigured = true
     }
