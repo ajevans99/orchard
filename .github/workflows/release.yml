@@ -25,7 +25,6 @@ jobs:
       APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
       APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
       APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
-      HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
 
     steps:
       - name: Check out repository
@@ -259,8 +258,6 @@ jobs:
 
           rm -f "$RELEASE_ARCHIVE"
           ditto -c -k --sequesterRsrc "$STAGING_PATH" "$RELEASE_ARCHIVE"
-          echo "RELEASE_SHA256=$(shasum -a 256 "$RELEASE_ARCHIVE" | awk '{ print $1 }')" \
-            >> "$GITHUB_ENV"
 
       - name: Create installer DMG
         shell: bash
@@ -355,48 +352,6 @@ jobs:
             ${{ runner.temp }}/Orchard-manual-${{ github.run_number }}-macOS.zip
             ${{ runner.temp }}/Orchard-manual-${{ github.run_number }}-macOS.dmg
           if-no-files-found: error
-
-      - name: Check out Homebrew tap
-        if: ${{ github.event_name == 'release' && github.event.release.prerelease == false && env.HOMEBREW_TAP_TOKEN != '' }}
-        uses: actions/checkout@v7
-        with:
-          repository: ajevans99/homebrew-tap
-          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          path: homebrew-tap
-
-      - name: Update Homebrew cask
-        if: ${{ github.event_name == 'release' && github.event.release.prerelease == false && env.HOMEBREW_TAP_TOKEN != '' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          mkdir -p homebrew-tap/Casks
-          cat > homebrew-tap/Casks/orchard.rb <<EOF
-          cask "orchard" do
-            version "$VERSION"
-            sha256 "$RELEASE_SHA256"
-
-            url "https://github.com/ajevans99/orchard/releases/download/v#{version}/Orchard-v#{version}-macOS.zip"
-            name "Orchard"
-            desc "Name, color, and focus windows across macOS applications"
-            homepage "https://github.com/ajevans99/orchard"
-
-            depends_on macos: ">= :sonoma"
-
-            app "Orchard.app"
-            binary "orchard"
-          end
-          EOF
-
-          cd homebrew-tap
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Casks/orchard.rb
-          if git diff --cached --quiet; then
-            exit 0
-          fi
-          git commit -m "Update Orchard to $VERSION"
-          git push
 
       - name: Remove signing material
         if: always()
