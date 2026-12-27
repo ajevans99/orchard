@@ -110,9 +110,10 @@ Releases are published from the
 Publishing starts the release workflow at that tag. It builds universal app and
 CLI binaries, signs and notarizes them, and uploads both
 `Orchard-<tag>-macOS.dmg` and `Orchard-<tag>-macOS.zip` to the existing GitHub
-release. The ZIP remains the Homebrew source artifact. Stable releases update
-`Casks/orchard.rb` in `ajevans99/homebrew-tap`; prereleases never update
-Homebrew.
+release. Homebrew installs the ZIP.
+[ajevans99/homebrew-tap](https://github.com/ajevans99/homebrew-tap) looks for new
+releases every hour, checks that the app installs, and updates its cask. It
+ignores prereleases.
 
 To test the build without creating a GitHub release, open **Actions → Release → Run
 workflow**. Manual runs upload both artifacts to the workflow run instead, and the
